@@ -1,13 +1,9 @@
+// Read telemetry and session information from live iRacing memory or a saved dump.
 import fs from 'node:fs';
 import path from 'node:path';
 import koffi from 'koffi';
 import { SharedMemory } from './shared-memory.js';
-import {
-  checkSimStatus,
-  extractYamlSection,
-  parseIRSDKYaml,
-  translateYamlData,
-} from './utils.js';
+import { checkSimStatus, decodeYamlSection, parseIRSDKYaml } from './utils.js';
 import {
   type SessionDataKey,
   type SessionDataValue,
@@ -33,7 +29,7 @@ type SessionInfoCache = {
   data: any | null;
   // biome-ignore lint/suspicious/noExplicitAny: Telemetry data is dynamically typed
   dataLast?: any;
-  dataBinary?: number[];
+  yaml?: string;
   asyncSessionInfoUpdate?: number;
   update?: number;
 };
@@ -311,35 +307,26 @@ export class IRSDK {
 
   private parseYamlContent(key: string, cache: SessionInfoCache): void {
     const sessionInfoUpdate = this.lastSessionInfoUpdate;
-    const dataBinary = this.getSessionInfoBinary(key);
+    const yamlStr = this.getSessionInfoYaml(key);
 
-    if (!dataBinary) {
+    if (!yamlStr) {
       if (cache.dataLast) {
         cache.data = cache.dataLast;
       }
       return;
     }
 
-    // Check if binary data is the same as last time
-    if (
-      cache.dataBinary &&
-      dataBinary.length === cache.dataBinary.length &&
-      dataBinary.every((v, i) => v === cache.dataBinary?.[i]) &&
-      cache.dataLast
-    ) {
+    if (cache.yaml === yamlStr && cache.dataLast) {
       cache.data = cache.dataLast;
       return;
     }
 
-    cache.dataBinary = dataBinary;
-
-    // Parse YAML
-    const yamlStr = translateYamlData(dataBinary);
     const parsed = parseIRSDKYaml(yamlStr);
 
     if (parsed && this.lastSessionInfoUpdate === sessionInfoUpdate) {
       const result = parsed[key];
       if (result) {
+        cache.yaml = yamlStr;
         cache.data = result;
         cache.update = sessionInfoUpdate;
       } else if (cache.dataLast) {
@@ -348,7 +335,7 @@ export class IRSDK {
     }
   }
 
-  private getSessionInfoBinary(key: string): number[] | null {
+  private getSessionInfoYaml(key: string): string | null {
     if (!this.sharedMemory) {
       return null;
     }
@@ -358,6 +345,11 @@ export class IRSDK {
       this.sharedMemory.sessionInfoLen,
     );
 
-    return extractYamlSection(sessionData, 0, sessionData.length, key);
+    const session = Buffer.from(sessionData);
+    const end = session.indexOf(0);
+    return decodeYamlSection({
+      session: end === -1 ? session : session.subarray(0, end),
+      key,
+    });
   }
 }

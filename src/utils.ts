@@ -1,30 +1,41 @@
+// Decode session YAML and provide helpers for simulator and telemetry reads.
 import * as yaml from 'js-yaml';
 
-const YAML_TRANSLATER: { [key: number]: number } = {
-  129: 0x20,
-  141: 0x20,
-  143: 0x20,
-  144: 0x20,
-  157: 0x20,
+type SectionOptions = {
+  session: Buffer;
+  key: string;
 };
 
-export const translateYamlData = (data: number[]): string => {
-  const bytes = [...data];
+const extractYamlSection = ({
+  session,
+  key,
+}: SectionOptions): Buffer | null => {
+  const marker = session.indexOf(`\n${key}:\n`);
+  if (marker === -1) return null;
 
-  for (const [from, to] of Object.entries(YAML_TRANSLATER)) {
-    const fromByte = parseInt(from, 10);
-    for (let i = 0; i < bytes.length; i++) {
-      if (bytes[i] === fromByte) {
-        bytes[i] = to;
-      }
-    }
+  const start = marker + 1;
+  const end = session.indexOf('\n\n', start);
+  return session.subarray(start, end === -1 ? session.length : end);
+};
+
+export const decodeYamlSection = ({
+  session,
+  key,
+}: SectionOptions): string | null => {
+  const section = extractYamlSection({ session, key });
+  if (!section) return null;
+
+  // The encoding declaration is ASCII even when the remaining text is UTF-8.
+  const weekend = extractYamlSection({ session, key: 'WeekendInfo' });
+  if (
+    weekend &&
+    /^[ \t]+Encoding:[ \t]+UTF8[ \t]*$/m.test(weekend.toString('latin1'))
+  ) {
+    return section.toString('utf8');
   }
 
-  const nullIndex = bytes.indexOf(0);
-  const trimmed = nullIndex !== -1 ? bytes.slice(0, nullIndex) : bytes;
-
-  // Decode as latin1 (each byte maps directly to its char code)
-  return String.fromCharCode(...trimmed);
+  // Older dumps omit Encoding. Keep the legacy cleanup away from UTF-8 bytes.
+  return section.toString('latin1').replace(/[\x81\x8d\x8f\x90\x9d]/g, ' ');
 };
 
 // biome-ignore lint/suspicious/noExplicitAny: YAML data is dynamically typed
@@ -48,60 +59,6 @@ export const parseIRSDKYaml = (yamlStr: string): any => {
     console.error('Failed to parse YAML:', error);
     return null;
   }
-};
-
-export const extractYamlSection = (
-  sharedMem: number[],
-  offset: number,
-  len: number,
-  sectionName: string,
-): number[] | null => {
-  const start = offset;
-  const end = start + len;
-
-  const searchPattern = `\n${sectionName}:\n`;
-  const searchBytes: number[] = [];
-  for (let i = 0; i < searchPattern.length; i++) {
-    searchBytes.push(searchPattern.charCodeAt(i));
-  }
-
-  let matchStart = -1;
-  for (let i = start; i < end - searchBytes.length; i++) {
-    let found = true;
-    for (let j = 0; j < searchBytes.length; j++) {
-      if (sharedMem[i + j] !== searchBytes[j]) {
-        found = false;
-        break;
-      }
-    }
-    if (found) {
-      matchStart = i + 1;
-      break;
-    }
-  }
-
-  if (matchStart === -1) {
-    return null;
-  }
-
-  const endBytes = [0x0a, 0x0a]; // '\n\n'
-
-  let matchEnd = end;
-  for (let i = matchStart + 1; i < end - endBytes.length; i++) {
-    let found = true;
-    for (let j = 0; j < endBytes.length; j++) {
-      if (sharedMem[i + j] !== endBytes[j]) {
-        found = false;
-        break;
-      }
-    }
-    if (found) {
-      matchEnd = i;
-      break;
-    }
-  }
-
-  return sharedMem.slice(matchStart, matchEnd);
 };
 
 export const checkSimStatus = async (): Promise<boolean> => {

@@ -1,7 +1,52 @@
+// Verify telemetry and session data through the public SDK using memory dumps.
+import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IRSDK } from './irsdk.js';
 import { SESSION_DATA_KEYS, VARS } from './vars.js';
+
+describe('session encoding', () => {
+  it.each([
+    {
+      label: 'UTF8',
+      header: ' Encoding: UTF8\n',
+      encoding: 'utf8',
+      name: 'Çağrı Çalışkan',
+    },
+    {
+      label: 'ISO_8859_1',
+      header: ' Encoding: ISO_8859_1\n',
+      encoding: 'latin1',
+      name: 'José García',
+    },
+    {
+      label: 'no encoding declaration',
+      header: '',
+      encoding: 'latin1',
+      name: 'François Müller',
+    },
+  ] as const)('given a dump with $label when reading DriverInfo then the name is $name', ({
+    header,
+    encoding,
+    name,
+  }) => {
+    const file = path.join(
+      import.meta.dirname,
+      '..',
+      'fixture',
+      'shared-memory.bin',
+    );
+    const dump = fs.readFileSync(file);
+    const session = `---\nWeekendInfo:\n${header} TrackName: spa\n\nDriverInfo:\n Drivers:\n - UserName: ${name}\n\n\0`;
+    dump.write(session, dump.readInt32LE(20), encoding);
+    using _readDump = vi.spyOn(fs, 'readFileSync').mockReturnValueOnce(dump);
+
+    const ir = IRSDK.fromDump(file);
+    const drivers = ir.getSessionInfo(SESSION_DATA_KEYS.DRIVER_INFO);
+
+    expect(drivers.Drivers[0].UserName).toBe(name);
+  });
+});
 
 describe('iracing sdk test', () => {
   it('should get vars from shared memory', () => {
